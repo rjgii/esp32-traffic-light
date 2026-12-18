@@ -8,11 +8,41 @@ MatterDimmableLight redLight;
 
 // Define switches for expanded functionality
 MatterOnOffLight oneAtATimeLight;
+MatterOnOffLight letsPlayLight;
 
 // Hardware PWM pins
 const uint8_t PIN_CH1 = 1;
 const uint8_t PIN_CH2 = 2;
 const uint8_t PIN_CH3 = 3;
+
+constexpr uint32_t RED_LIGHT_DURATION_MS = 1000;
+constexpr uint32_t YELLOW_LIGHT_ON_DURATION_MS = 1000;
+constexpr uint32_t YELLOW_LIGHT_OFF_DURATION_MS = 500;
+constexpr uint8_t YELLOW_FLASH_COUNT = 3;
+constexpr uint32_t GAME_DURATION_MS = 30000;
+constexpr uint32_t MIN_LIGHT_ON_TIME_MS = 2000;
+constexpr uint32_t MAX_LIGHT_ON_TIME_MS = 5000;
+
+enum class PrimaryLight {
+  Green,
+  Yellow,
+  Red
+};
+
+enum class GamePhase {
+  Idle,
+  RedLight,
+  YellowOn,
+  YellowOff,
+  GreenIntro,
+  RandomLights
+};
+
+GamePhase gamePhase = GamePhase::Idle;
+uint32_t phaseStartedAt = 0;
+uint32_t phaseDurationMs = 0;
+uint32_t gameStartedAt = 0;
+uint8_t yellowFlashesCompleted = 0;
 
 // Helper to apply Matter state (0-254 brightness) to 8-bit PWM
 void updateChannel(uint8_t pin, bool state, uint8_t brightness) {
@@ -59,6 +89,168 @@ bool handlePrimaryLightChange(MatterDimmableLight *light, uint8_t pin, bool stat
   return true;
 }
 
+bool turnOffAllPrimaryLights() {
+  bool success = true;
+  if (!greenLight.setOnOff(false)) success = false;
+  if (!yellowLight.setOnOff(false)) success = false;
+  if (!redLight.setOnOff(false)) success = false;
+  return success;
+}
+
+bool setPrimaryLight(PrimaryLight light, bool state) {
+  switch (light) {
+    case PrimaryLight::Green: return greenLight.setOnOff(state);
+    case PrimaryLight::Yellow: return yellowLight.setOnOff(state);
+    case PrimaryLight::Red: return redLight.setOnOff(state);
+  }
+  return false;
+}
+
+bool chooseRandomLightNotOn(PrimaryLight &chosenLight) {
+  PrimaryLight availableLights[3];
+  uint8_t availableCount = 0;
+
+  if (!greenLight.getOnOff()) availableLights[availableCount++] = PrimaryLight::Green;
+  if (!yellowLight.getOnOff()) availableLights[availableCount++] = PrimaryLight::Yellow;
+  if (!redLight.getOnOff()) availableLights[availableCount++] = PrimaryLight::Red;
+  if (availableCount == 0) return false;
+
+  chosenLight = availableLights[random(availableCount)];
+  return true;
+}
+
+uint32_t randomLightOnDuration() {
+  return random(MIN_LIGHT_ON_TIME_MS, MAX_LIGHT_ON_TIME_MS + 1);
+}
+
+void abortGame(const char *reason) {
+  Serial.println(reason);
+  gamePhase = GamePhase::Idle;
+  if (!turnOffAllPrimaryLights()) {
+    Serial.println("Failed to turn off all primary lights.");
+  }
+  if (letsPlayLight.getOnOff() && !letsPlayLight.setOnOff(false)) {
+    Serial.println("Failed to turn off the game switch.");
+  }
+}
+
+bool startGame() {
+  gamePhase = GamePhase::Idle;
+  if (!turnOffAllPrimaryLights()) {
+    Serial.println("Failed to turn off all primary lights before the game.");
+    return false;
+  }
+  if (!oneAtATimeLight.setOnOff(true)) {
+    Serial.println("Failed to enable one-at-a-time mode.");
+    return false;
+  }
+  if (!redLight.setOnOff(true)) {
+    Serial.println("Failed to turn on the red light.");
+    if (!turnOffAllPrimaryLights()) {
+      Serial.println("Failed to turn off all primary lights.");
+    }
+    return false;
+  }
+
+  gamePhase = GamePhase::RedLight;
+  phaseStartedAt = millis();
+  phaseDurationMs = RED_LIGHT_DURATION_MS;
+  return true;
+}
+
+void startNextRandomLight(uint32_t now) {
+  PrimaryLight nextLight;
+  if (!chooseRandomLightNotOn(nextLight)) {
+    abortGame("No available primary light for the game.");
+    return;
+  }
+  if (!setPrimaryLight(nextLight, true)) {
+    abortGame("Failed to change the game light.");
+    return;
+  }
+
+  gamePhase = GamePhase::RandomLights;
+  phaseStartedAt = now;
+  phaseDurationMs = randomLightOnDuration();
+}
+
+void finishGame() {
+  gamePhase = GamePhase::Idle;
+  if (!turnOffAllPrimaryLights()) {
+    Serial.println("Failed to turn off all primary lights.");
+  }
+  if (!letsPlayLight.setOnOff(false)) {
+    Serial.println("Failed to turn off the game switch.");
+  }
+}
+
+void updateGame() {
+  const uint32_t now = millis();
+  if (gamePhase == GamePhase::Idle) return;
+
+  if (gamePhase == GamePhase::RandomLights && now - gameStartedAt >= GAME_DURATION_MS) {
+    finishGame();
+    return;
+  }
+  if (now - phaseStartedAt < phaseDurationMs) return;
+
+  switch (gamePhase) {
+    case GamePhase::RedLight:
+      if (!redLight.setOnOff(false) || !yellowLight.setOnOff(true)) {
+        abortGame("Failed to start the yellow-light sequence.");
+        return;
+      }
+      gamePhase = GamePhase::YellowOn;
+      phaseStartedAt = now;
+      phaseDurationMs = YELLOW_LIGHT_ON_DURATION_MS;
+      yellowFlashesCompleted = 0;
+      break;
+
+    case GamePhase::YellowOn:
+      if (!yellowLight.setOnOff(false)) {
+        abortGame("Failed to turn off the yellow light.");
+        return;
+      }
+      ++yellowFlashesCompleted;
+      gamePhase = GamePhase::YellowOff;
+      phaseStartedAt = now;
+      phaseDurationMs = YELLOW_LIGHT_OFF_DURATION_MS;
+      break;
+
+    case GamePhase::YellowOff:
+      if (yellowFlashesCompleted < YELLOW_FLASH_COUNT) {
+        if (!yellowLight.setOnOff(true)) {
+          abortGame("Failed to turn on the yellow light.");
+          return;
+        }
+        gamePhase = GamePhase::YellowOn;
+        phaseStartedAt = now;
+        phaseDurationMs = YELLOW_LIGHT_ON_DURATION_MS;
+      } else {
+        if (!greenLight.setOnOff(true)) {
+          abortGame("Failed to start the green-light sequence.");
+          return;
+        }
+        gamePhase = GamePhase::GreenIntro;
+        phaseStartedAt = now;
+        phaseDurationMs = randomLightOnDuration();
+      }
+      break;
+
+    case GamePhase::GreenIntro:
+      gameStartedAt = now;
+      startNextRandomLight(now);
+      break;
+
+    case GamePhase::RandomLights:
+      startNextRandomLight(now);
+      break;
+
+    case GamePhase::Idle:
+      break;
+  }
+}
+
 void setup() {
   // Set device identification BEFORE Matter.begin()
   Matter.setVendorName("RJG2");
@@ -91,9 +283,22 @@ void setup() {
     return handlePrimaryLightChange(&redLight, PIN_CH3, state, brightness);
   });
 
+  letsPlayLight.begin(false);
+
   oneAtATimeLight.onChange([](bool enabled) {
     if (enabled && !enforceOneAtATime()) {
       Serial.println("Failed to enforce one-at-a-time mode.");
+      return false;
+    }
+    return true;
+  });
+
+  letsPlayLight.onChange([](bool enabled) {
+    if (enabled) return startGame();
+
+    gamePhase = GamePhase::Idle;
+    if (!turnOffAllPrimaryLights()) {
+      Serial.println("Failed to turn off all primary lights.");
       return false;
     }
     return true;
@@ -110,13 +315,21 @@ void setup() {
 }
 
 void loop() {
-  // Optional: Hold the onboard BOOT button (GPIO 9 on most H2 boards) for 5s to factory reset Matter credentials
+  updateGame();
+
+  // Hold the onboard BOOT button for 5s to factory reset Matter credentials.
+  static bool buttonPressed = false;
+  static uint32_t buttonPressedAt = 0;
   if (digitalRead(BOOT_PIN) == LOW) {
-    delay(5000);
-    if (digitalRead(BOOT_PIN) == LOW) {
+    if (!buttonPressed) {
+      buttonPressed = true;
+      buttonPressedAt = millis();
+    } else if (millis() - buttonPressedAt >= 5000) {
       Serial.println("Decommissioning Matter device...");
       Matter.decommission();
       ESP.restart();
     }
+  } else {
+    buttonPressed = false;
   }
 }
