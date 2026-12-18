@@ -10,6 +10,7 @@ MatterDimmableLight redLight;
 MatterOnOffLight oneAtATimeLight;
 MatterOnOffLight letsPlayLight;
 MatterOnOffLight partyModeLight;
+MatterOnOffLight fadeModeLight;
 
 // Hardware PWM pins
 const uint8_t PIN_CH1 = 1;
@@ -27,6 +28,8 @@ constexpr uint32_t PARTY_MIN_LIGHT_ON_TIME_MS = 500;
 constexpr uint32_t PARTY_MAX_LIGHT_ON_TIME_MS = 2000;
 constexpr uint32_t PARTY_MIN_LIGHT_OFF_TIME_MS = 500;
 constexpr uint32_t PARTY_MAX_LIGHT_OFF_TIME_MS = 2000;
+constexpr uint32_t FADE_DURATION_MS = 8000;
+constexpr uint32_t FADE_RAMP_DURATION_MS = FADE_DURATION_MS / 2;
 
 enum class PrimaryLight {
   Green,
@@ -49,18 +52,34 @@ struct PartyLightTimer {
   uint32_t phaseDurationMs;
 };
 
+struct FadeLightState {
+  PrimaryLight light;
+  uint32_t startedAt;
+  uint8_t peakPercent;
+  bool active;
+};
+
 PartyLightTimer partyLightTimers[] = {
   {PrimaryLight::Green, 0, 0},
   {PrimaryLight::Yellow, 0, 0},
   {PrimaryLight::Red, 0, 0}
 };
 
+FadeLightState fadeLightStates[] = {
+  {PrimaryLight::Green, 0, 0, false},
+  {PrimaryLight::Yellow, 0, 0, false},
+  {PrimaryLight::Red, 0, 0, false}
+};
+
 GamePhase gamePhase = GamePhase::Idle;
 bool partyModeActive = false;
+bool fadeModeActive = false;
 uint32_t phaseStartedAt = 0;
 uint32_t phaseDurationMs = 0;
 uint32_t gameStartedAt = 0;
 uint8_t yellowFlashesCompleted = 0;
+uint8_t fadeNextLightIndex = 0;
+uint32_t fadeNextStartedAt = 0;
 
 // Helper to apply Matter state (0-254 brightness) to 8-bit PWM
 void updateChannel(uint8_t pin, bool state, uint8_t brightness) {
@@ -133,6 +152,110 @@ bool getPrimaryLightState(PrimaryLight light) {
   return false;
 }
 
+MatterDimmableLight *getPrimaryLight(PrimaryLight light) {
+  switch (light) {
+    case PrimaryLight::Green: return &greenLight;
+    case PrimaryLight::Yellow: return &yellowLight;
+    case PrimaryLight::Red: return &redLight;
+  }
+  return nullptr;
+}
+
+bool setPrimaryLightPercent(PrimaryLight light, uint8_t percent) {
+  MatterDimmableLight *endpoint = getPrimaryLight(light);
+  if (endpoint == nullptr) return false;
+
+  if (percent == 0) {
+    return !endpoint->getOnOff() || endpoint->setOnOff(false);
+  }
+
+  const uint8_t brightness = 1 + (static_cast<uint16_t>(percent) * 253) / 100;
+  if (!endpoint->setBrightness(brightness)) return false;
+  return endpoint->getOnOff() || endpoint->setOnOff(true);
+}
+
+void startFadeCycle(uint8_t lightIndex, uint32_t startedAt) {
+  FadeLightState &state = fadeLightStates[lightIndex];
+  state.startedAt = startedAt;
+  state.peakPercent = random(0, 101);
+  state.active = true;
+}
+
+void abortFadeMode(const char *reason) {
+  Serial.println(reason);
+  fadeModeActive = false;
+  for (FadeLightState &state : fadeLightStates) {
+    state.active = false;
+  }
+  if (!turnOffAllPrimaryLights()) {
+    Serial.println("Failed to turn off all primary lights.");
+  }
+  if (fadeModeLight.getOnOff() && !fadeModeLight.setOnOff(false)) {
+    Serial.println("Failed to turn off fade mode.");
+  }
+}
+
+bool startFadeMode() {
+  fadeModeActive = false;
+  if (letsPlayLight.getOnOff() && !letsPlayLight.setOnOff(false)) {
+    Serial.println("Failed to stop the red-light game.");
+    return false;
+  }
+  if (partyModeLight.getOnOff() && !partyModeLight.setOnOff(false)) {
+    Serial.println("Failed to stop party mode.");
+    return false;
+  }
+  if (oneAtATimeLight.getOnOff() && !oneAtATimeLight.setOnOff(false)) {
+    Serial.println("Failed to disable one-at-a-time mode.");
+    return false;
+  }
+  if (!turnOffAllPrimaryLights()) {
+    Serial.println("Failed to turn off all primary lights before fade mode.");
+    return false;
+  }
+
+  for (FadeLightState &state : fadeLightStates) {
+    state.active = false;
+  }
+  const uint32_t now = millis();
+  fadeNextLightIndex = 1;
+  fadeNextStartedAt = now + FADE_RAMP_DURATION_MS;
+  startFadeCycle(0, now);
+  fadeModeActive = true;
+  return true;
+}
+
+void updateFadeMode() {
+  if (!fadeModeActive) return;
+
+  const uint32_t now = millis();
+  while (static_cast<int32_t>(now - fadeNextStartedAt) >= 0) {
+    startFadeCycle(fadeNextLightIndex, fadeNextStartedAt);
+    fadeNextLightIndex = (fadeNextLightIndex + 1) % 3;
+    fadeNextStartedAt += FADE_RAMP_DURATION_MS;
+  }
+
+  for (FadeLightState &state : fadeLightStates) {
+    if (!fadeModeActive) return;
+    if (!state.active) continue;
+
+    const uint32_t elapsed = now - state.startedAt;
+    uint8_t brightnessPercent = 0;
+    if (elapsed >= FADE_DURATION_MS) {
+      state.active = false;
+    } else if (elapsed < FADE_RAMP_DURATION_MS) {
+      brightnessPercent = (static_cast<uint32_t>(state.peakPercent) * elapsed) / FADE_RAMP_DURATION_MS;
+    } else {
+      brightnessPercent = (static_cast<uint32_t>(state.peakPercent) * (FADE_DURATION_MS - elapsed)) / FADE_RAMP_DURATION_MS;
+    }
+
+    if (!setPrimaryLightPercent(state.light, brightnessPercent)) {
+      abortFadeMode("Failed to update a fading light.");
+      return;
+    }
+  }
+}
+
 uint32_t randomPartyLightDuration(bool isOn) {
   if (isOn) {
     return random(PARTY_MIN_LIGHT_ON_TIME_MS, PARTY_MAX_LIGHT_ON_TIME_MS + 1);
@@ -144,6 +267,10 @@ bool startPartyMode() {
   partyModeActive = false;
   if (letsPlayLight.getOnOff() && !letsPlayLight.setOnOff(false)) {
     Serial.println("Failed to stop the red-light game.");
+    return false;
+  }
+  if (fadeModeActive && !fadeModeLight.setOnOff(false)) {
+    Serial.println("Failed to stop fade mode.");
     return false;
   }
   if (oneAtATimeLight.getOnOff() && !oneAtATimeLight.setOnOff(false)) {
@@ -231,6 +358,10 @@ void abortGame(const char *reason) {
 
 bool startGame() {
   gamePhase = GamePhase::Idle;
+  if (fadeModeActive && !fadeModeLight.setOnOff(false)) {
+    Serial.println("Failed to stop fade mode.");
+    return false;
+  }
   if (partyModeActive && !partyModeLight.setOnOff(false)) {
     Serial.println("Failed to stop party mode.");
     return false;
@@ -385,6 +516,10 @@ void setup() {
   letsPlayLight.begin(false);
 
   oneAtATimeLight.onChange([](bool enabled) {
+    if (enabled && fadeModeActive && !fadeModeLight.setOnOff(false)) {
+      Serial.println("Failed to stop fade mode.");
+      return false;
+    }
     if (enabled && partyModeActive && !partyModeLight.setOnOff(false)) {
       Serial.println("Failed to stop party mode.");
       return false;
@@ -419,6 +554,21 @@ void setup() {
     return true;
   });
 
+  fadeModeLight.begin(false);
+  fadeModeLight.onChange([](bool enabled) {
+    if (enabled) return startFadeMode();
+
+    fadeModeActive = false;
+    for (FadeLightState &state : fadeLightStates) {
+      state.active = false;
+    }
+    if (!turnOffAllPrimaryLights()) {
+      Serial.println("Failed to turn off all primary lights.");
+      return false;
+    }
+    return true;
+  });
+
   // Start Matter stack over Thread
   Matter.begin();
 
@@ -432,6 +582,7 @@ void setup() {
 void loop() {
   updateGame();
   updatePartyMode();
+  updateFadeMode();
 
   // Hold the onboard BOOT button for 5s to factory reset Matter credentials.
   static bool buttonPressed = false;
