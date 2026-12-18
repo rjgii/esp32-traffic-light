@@ -9,6 +9,7 @@ MatterDimmableLight redLight;
 // Define switches for expanded functionality
 MatterOnOffLight oneAtATimeLight;
 MatterOnOffLight letsPlayLight;
+MatterOnOffLight partyModeLight;
 
 // Hardware PWM pins
 const uint8_t PIN_CH1 = 1;
@@ -22,6 +23,10 @@ constexpr uint8_t YELLOW_FLASH_COUNT = 3;
 constexpr uint32_t GAME_DURATION_MS = 30000;
 constexpr uint32_t MIN_LIGHT_ON_TIME_MS = 2000;
 constexpr uint32_t MAX_LIGHT_ON_TIME_MS = 5000;
+constexpr uint32_t PARTY_MIN_LIGHT_ON_TIME_MS = 500;
+constexpr uint32_t PARTY_MAX_LIGHT_ON_TIME_MS = 2000;
+constexpr uint32_t PARTY_MIN_LIGHT_OFF_TIME_MS = 500;
+constexpr uint32_t PARTY_MAX_LIGHT_OFF_TIME_MS = 2000;
 
 enum class PrimaryLight {
   Green,
@@ -38,7 +43,20 @@ enum class GamePhase {
   RandomLights
 };
 
+struct PartyLightTimer {
+  PrimaryLight light;
+  uint32_t phaseStartedAt;
+  uint32_t phaseDurationMs;
+};
+
+PartyLightTimer partyLightTimers[] = {
+  {PrimaryLight::Green, 0, 0},
+  {PrimaryLight::Yellow, 0, 0},
+  {PrimaryLight::Red, 0, 0}
+};
+
 GamePhase gamePhase = GamePhase::Idle;
+bool partyModeActive = false;
 uint32_t phaseStartedAt = 0;
 uint32_t phaseDurationMs = 0;
 uint32_t gameStartedAt = 0;
@@ -106,6 +124,83 @@ bool setPrimaryLight(PrimaryLight light, bool state) {
   return false;
 }
 
+bool getPrimaryLightState(PrimaryLight light) {
+  switch (light) {
+    case PrimaryLight::Green: return greenLight.getOnOff();
+    case PrimaryLight::Yellow: return yellowLight.getOnOff();
+    case PrimaryLight::Red: return redLight.getOnOff();
+  }
+  return false;
+}
+
+uint32_t randomPartyLightDuration(bool isOn) {
+  if (isOn) {
+    return random(PARTY_MIN_LIGHT_ON_TIME_MS, PARTY_MAX_LIGHT_ON_TIME_MS + 1);
+  }
+  return random(PARTY_MIN_LIGHT_OFF_TIME_MS, PARTY_MAX_LIGHT_OFF_TIME_MS + 1);
+}
+
+bool startPartyMode() {
+  partyModeActive = false;
+  if (letsPlayLight.getOnOff() && !letsPlayLight.setOnOff(false)) {
+    Serial.println("Failed to stop the red-light game.");
+    return false;
+  }
+  if (oneAtATimeLight.getOnOff() && !oneAtATimeLight.setOnOff(false)) {
+    Serial.println("Failed to disable one-at-a-time mode.");
+    return false;
+  }
+  if (!turnOffAllPrimaryLights()) {
+    Serial.println("Failed to turn off all primary lights before party mode.");
+    return false;
+  }
+
+  for (PartyLightTimer &timer : partyLightTimers) {
+    if (!setPrimaryLight(timer.light, true)) {
+      Serial.println("Failed to start a party-mode light.");
+      if (!turnOffAllPrimaryLights()) {
+        Serial.println("Failed to turn off all primary lights.");
+      }
+      return false;
+    }
+    timer.phaseStartedAt = millis();
+    timer.phaseDurationMs = randomPartyLightDuration(true);
+  }
+  partyModeActive = true;
+  return true;
+}
+
+void abortPartyMode(const char *reason) {
+  Serial.println(reason);
+  partyModeActive = false;
+  if (!turnOffAllPrimaryLights()) {
+    Serial.println("Failed to turn off all primary lights.");
+  }
+  if (partyModeLight.getOnOff() && !partyModeLight.setOnOff(false)) {
+    Serial.println("Failed to turn off party mode.");
+  }
+}
+
+void updatePartyMode() {
+  if (!partyModeActive) return;
+
+  const uint32_t now = millis();
+  for (PartyLightTimer &timer : partyLightTimers) {
+    if (!partyModeActive) return;
+    if (now - timer.phaseStartedAt < timer.phaseDurationMs) continue;
+
+    const bool turnOn = !getPrimaryLightState(timer.light);
+    if (!setPrimaryLight(timer.light, turnOn)) {
+      abortPartyMode("Failed to change a party-mode light.");
+      return;
+    }
+    if (!partyModeActive) return;
+
+    timer.phaseStartedAt = now;
+    timer.phaseDurationMs = randomPartyLightDuration(turnOn);
+  }
+}
+
 bool chooseRandomLightNotOn(PrimaryLight &chosenLight) {
   PrimaryLight availableLights[3];
   uint8_t availableCount = 0;
@@ -136,6 +231,10 @@ void abortGame(const char *reason) {
 
 bool startGame() {
   gamePhase = GamePhase::Idle;
+  if (partyModeActive && !partyModeLight.setOnOff(false)) {
+    Serial.println("Failed to stop party mode.");
+    return false;
+  }
   if (!turnOffAllPrimaryLights()) {
     Serial.println("Failed to turn off all primary lights before the game.");
     return false;
@@ -286,6 +385,10 @@ void setup() {
   letsPlayLight.begin(false);
 
   oneAtATimeLight.onChange([](bool enabled) {
+    if (enabled && partyModeActive && !partyModeLight.setOnOff(false)) {
+      Serial.println("Failed to stop party mode.");
+      return false;
+    }
     if (enabled && !enforceOneAtATime()) {
       Serial.println("Failed to enforce one-at-a-time mode.");
       return false;
@@ -297,6 +400,18 @@ void setup() {
     if (enabled) return startGame();
 
     gamePhase = GamePhase::Idle;
+    if (!turnOffAllPrimaryLights()) {
+      Serial.println("Failed to turn off all primary lights.");
+      return false;
+    }
+    return true;
+  });
+
+  partyModeLight.begin(false);
+  partyModeLight.onChange([](bool enabled) {
+    if (enabled) return startPartyMode();
+
+    partyModeActive = false;
     if (!turnOffAllPrimaryLights()) {
       Serial.println("Failed to turn off all primary lights.");
       return false;
@@ -316,6 +431,7 @@ void setup() {
 
 void loop() {
   updateGame();
+  updatePartyMode();
 
   // Hold the onboard BOOT button for 5s to factory reset Matter credentials.
   static bool buttonPressed = false;
