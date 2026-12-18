@@ -1,4 +1,4 @@
-# ESP32-H2 Matter 3-Channel Spotlight Controller
+# Matter 3-Channel Traffic Light
 
 This PlatformIO project turns a Waveshare ESP32-H2 development board into a
 Thread-connected Matter accessory for three independently dimmable 5 V
@@ -88,14 +88,51 @@ down, the guide's pinout is: pin 1 (left) gate, pin 2 (center and metal tab)
 drain, and pin 3 (right) source. Confirm the pinout against the datasheet for
 the exact MOSFET being used before wiring.
 
+#### Full 3-channel system schematic
+
 ```text
-ESP32-H2 GPIO 1 ── 220 Ω ── Q1 gate       Q1 drain ── Green spotlight (−)
-ESP32-H2 GPIO 2 ── 220 Ω ── Q2 gate       Q2 drain ── Yellow spotlight (−)
-ESP32-H2 GPIO 3 ── 220 Ω ── Q3 gate       Q3 drain ── Red spotlight (−)
-                              │                         │
-                         10 kΩ to source          Spotlight (+) to +5 V
-                              │
-ESP32-H2 GND ───────────── Q1/Q2/Q3 sources ───── Common ground
+  [5V USB WALL CHARGER (1A–2A)]
+               │
+        (USB-C Cable)
+               ▼
+┌──────────────────────┐
+│ WAVESHARE ESP32-H2   │
+│                      │      ┌───────────┐   ┌───────────┐   ┌───────────┐
+│   5V (VBUS Out) ─────┼──────┤  LED 1    │───┤  LED 2    │───┤  LED 3    │  (+5V Rail)
+│                      │      │ (+) Red   │   │ (+) Red   │   │ (+) Red   │
+│                      │      │           │   │           │   │           │
+│                      │      │ (-) Black │   │ (-) Black │   │ (-) Black │
+│                      │      │     │     │   │     │     │   │     │     │
+│                      │      │     ▼     │   │     ▼     │   │     ▼     │
+│                      │      │    [D]    │   │    [D]    │   │    [D]    │
+│   GPIO 1 ────────────┼─[220Ω]──►[G] Q1 │   │    [G] Q2 │   │    [G] Q3 │
+│                      │      │    [S]    │   │    [S]    │   │    [S]    │
+│   GPIO 2 ───┐        │      │     │     │   │     │     │   │     │     │
+│   GPIO 3 ───┼─┐      │      │ (10kΩ G-S)│   │ (10kΩ G-S)│   │ (10kΩ G-S)│
+│             │ │      │      │     │     │   │     │     │   │     │     │
+│   GND ──────┼─┼──────┼──────┴─────┴─────┴───┴─────┴─────┴───┴─────┴─────┴──► COMMON GROUND RAIL
+└─────────────┼─┼──────┘            ▲               ▲               ▲
+              │ │                   │               │               │
+              │ └───────────────────│───────────────│───────[220Ω]──┘ (To Q3 Gate)
+              └─────────────────────│───────[220Ω]──┘                 (To Q2 Gate)
+                                    └─── (Each Q1/Q2/Q3 has 10kΩ across Pin 1 & Pin 3)
+```
+
+#### Close-up: single MOSFET channel and 10 kΩ resistor placement
+
+```text
+                [ RFP30N06LE ]
+                 │    │    │
+         (Pin 1) │    │    │ (Pin 3)
+          Gate   │    │    │  Source
+                 │    │    │
+  ESP32 ──[220Ω]─┼────┼────┼───► To Common Ground (GND)
+  GPIO           │    │    ▲
+                 │    │    │
+                 └─[ 10kΩ ]┘     <-- Bridges directly across Pin 1 & Pin 3
+                      │
+                   (Pin 2)
+                    Drain ─────► To LED Black (–) Wire
 ```
 
 ### Power and safety
