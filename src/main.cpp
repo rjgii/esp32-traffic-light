@@ -81,6 +81,22 @@ uint8_t yellowFlashesCompleted = 0;
 uint8_t fadeNextLightIndex = 0;
 uint32_t fadeNextStartedAt = 0;
 
+bool stopOtherModes(MatterOnOffLight *modeToKeep) {
+  if (modeToKeep != &letsPlayLight && letsPlayLight.getOnOff() && !letsPlayLight.setOnOff(false)) {
+    Serial.println("Failed to stop the red-light game.");
+    return false;
+  }
+  if (modeToKeep != &partyModeLight && partyModeLight.getOnOff() && !partyModeLight.setOnOff(false)) {
+    Serial.println("Failed to stop party mode.");
+    return false;
+  }
+  if (modeToKeep != &fadeModeLight && fadeModeLight.getOnOff() && !fadeModeLight.setOnOff(false)) {
+    Serial.println("Failed to stop fade mode.");
+    return false;
+  }
+  return true;
+}
+
 // Helper to apply Matter state (0-254 brightness) to 8-bit PWM
 void updateChannel(uint8_t pin, bool state, uint8_t brightness) {
   uint8_t duty = state ? map(brightness, 0, 254, 0, 255) : 0;
@@ -197,14 +213,7 @@ void abortFadeMode(const char *reason) {
 
 bool startFadeMode() {
   fadeModeActive = false;
-  if (letsPlayLight.getOnOff() && !letsPlayLight.setOnOff(false)) {
-    Serial.println("Failed to stop the red-light game.");
-    return false;
-  }
-  if (partyModeLight.getOnOff() && !partyModeLight.setOnOff(false)) {
-    Serial.println("Failed to stop party mode.");
-    return false;
-  }
+  if (!stopOtherModes(&fadeModeLight)) return false;
   if (oneAtATimeLight.getOnOff() && !oneAtATimeLight.setOnOff(false)) {
     Serial.println("Failed to disable one-at-a-time mode.");
     return false;
@@ -265,14 +274,7 @@ uint32_t randomPartyLightDuration(bool isOn) {
 
 bool startPartyMode() {
   partyModeActive = false;
-  if (letsPlayLight.getOnOff() && !letsPlayLight.setOnOff(false)) {
-    Serial.println("Failed to stop the red-light game.");
-    return false;
-  }
-  if (fadeModeActive && !fadeModeLight.setOnOff(false)) {
-    Serial.println("Failed to stop fade mode.");
-    return false;
-  }
+  if (!stopOtherModes(&partyModeLight)) return false;
   if (oneAtATimeLight.getOnOff() && !oneAtATimeLight.setOnOff(false)) {
     Serial.println("Failed to disable one-at-a-time mode.");
     return false;
@@ -358,14 +360,7 @@ void abortGame(const char *reason) {
 
 bool startGame() {
   gamePhase = GamePhase::Idle;
-  if (fadeModeActive && !fadeModeLight.setOnOff(false)) {
-    Serial.println("Failed to stop fade mode.");
-    return false;
-  }
-  if (partyModeActive && !partyModeLight.setOnOff(false)) {
-    Serial.println("Failed to stop party mode.");
-    return false;
-  }
+  if (!stopOtherModes(&letsPlayLight)) return false;
   if (!turnOffAllPrimaryLights()) {
     Serial.println("Failed to turn off all primary lights before the game.");
     return false;
