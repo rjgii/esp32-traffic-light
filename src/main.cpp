@@ -30,6 +30,9 @@ constexpr uint32_t PARTY_MIN_LIGHT_OFF_TIME_MS = 500;
 constexpr uint32_t PARTY_MAX_LIGHT_OFF_TIME_MS = 2000;
 constexpr uint32_t FADE_DURATION_MS = 8000;
 constexpr uint32_t FADE_RAMP_DURATION_MS = FADE_DURATION_MS / 2;
+constexpr uint32_t STARTUP_FADE_DURATION_MS = 2000;
+constexpr uint32_t STARTUP_FADE_OVERLAP_MS = 500;
+constexpr uint32_t STARTUP_FADE_START_INTERVAL_MS = STARTUP_FADE_DURATION_MS - STARTUP_FADE_OVERLAP_MS;
 
 enum class PrimaryLight {
   Green,
@@ -59,6 +62,12 @@ struct FadeLightState {
   bool active;
 };
 
+struct StartupFadeState {
+  PrimaryLight light;
+  uint32_t startedAt;
+  bool active;
+};
+
 PartyLightTimer partyLightTimers[] = {
   {PrimaryLight::Green, 0, 0},
   {PrimaryLight::Yellow, 0, 0},
@@ -71,15 +80,31 @@ FadeLightState fadeLightStates[] = {
   {PrimaryLight::Red, 0, 0, false}
 };
 
+StartupFadeState startupFadeStates[] = {
+  {PrimaryLight::Red, 0, false},
+  {PrimaryLight::Yellow, 0, false},
+  {PrimaryLight::Green, 0, false}
+};
+
 GamePhase gamePhase = GamePhase::Idle;
 bool partyModeActive = false;
 bool fadeModeActive = false;
+bool startupSequenceActive = false;
 uint32_t phaseStartedAt = 0;
 uint32_t phaseDurationMs = 0;
 uint32_t gameStartedAt = 0;
 uint8_t yellowFlashesCompleted = 0;
 uint8_t fadeNextLightIndex = 0;
 uint32_t fadeNextStartedAt = 0;
+uint8_t startupNextFadeIndex = 0;
+uint32_t startupNextFadeAt = 0;
+
+void stopStartupSequence() {
+  startupSequenceActive = false;
+  for (StartupFadeState &state : startupFadeStates) {
+    state.active = false;
+  }
+}
 
 bool stopOtherModes(MatterOnOffLight *modeToKeep) {
   if (modeToKeep != &letsPlayLight && letsPlayLight.getOnOff() && !letsPlayLight.setOnOff(false)) {
@@ -190,6 +215,60 @@ bool setPrimaryLightPercent(PrimaryLight light, uint8_t percent) {
   return endpoint->getOnOff() || endpoint->setOnOff(true);
 }
 
+void startStartupSequence() {
+  const uint32_t now = millis();
+  startupNextFadeIndex = 1;
+  startupNextFadeAt = now + STARTUP_FADE_START_INTERVAL_MS;
+  startupFadeStates[0].startedAt = now;
+  startupFadeStates[0].active = true;
+  startupSequenceActive = true;
+}
+
+void updateStartupSequence() {
+  if (!startupSequenceActive) return;
+
+  const uint32_t now = millis();
+  while (startupNextFadeIndex < sizeof(startupFadeStates) / sizeof(startupFadeStates[0]) &&
+         static_cast<int32_t>(now - startupNextFadeAt) >= 0) {
+    StartupFadeState &state = startupFadeStates[startupNextFadeIndex++];
+    state.startedAt = startupNextFadeAt;
+    state.active = true;
+    startupNextFadeAt += STARTUP_FADE_START_INTERVAL_MS;
+  }
+
+  bool anyFadeActive = false;
+  for (StartupFadeState &state : startupFadeStates) {
+    if (!state.active) continue;
+
+    const uint32_t elapsed = now - state.startedAt;
+    uint8_t brightnessPercent = 0;
+    if (elapsed >= STARTUP_FADE_DURATION_MS) {
+      state.active = false;
+    } else {
+      anyFadeActive = true;
+      const uint32_t rampDuration = STARTUP_FADE_DURATION_MS / 2;
+      if (elapsed < rampDuration) {
+        brightnessPercent = (100 * elapsed) / rampDuration;
+      } else {
+        brightnessPercent = (100 * (STARTUP_FADE_DURATION_MS - elapsed)) / rampDuration;
+      }
+    }
+
+    if (!setPrimaryLightPercent(state.light, brightnessPercent)) {
+      Serial.println("Failed to update a startup light fade.");
+      stopStartupSequence();
+      if (!turnOffAllPrimaryLights()) {
+        Serial.println("Failed to turn off all primary lights.");
+      }
+      return;
+    }
+  }
+
+  if (startupNextFadeIndex == sizeof(startupFadeStates) / sizeof(startupFadeStates[0]) && !anyFadeActive) {
+    startupSequenceActive = false;
+  }
+}
+
 void startFadeCycle(uint8_t lightIndex, uint32_t startedAt) {
   FadeLightState &state = fadeLightStates[lightIndex];
   state.startedAt = startedAt;
@@ -212,6 +291,7 @@ void abortFadeMode(const char *reason) {
 }
 
 bool startFadeMode() {
+  stopStartupSequence();
   fadeModeActive = false;
   if (!stopOtherModes(&fadeModeLight)) return false;
   if (oneAtATimeLight.getOnOff() && !oneAtATimeLight.setOnOff(false)) {
@@ -273,6 +353,7 @@ uint32_t randomPartyLightDuration(bool isOn) {
 }
 
 bool startPartyMode() {
+  stopStartupSequence();
   partyModeActive = false;
   if (!stopOtherModes(&partyModeLight)) return false;
   if (oneAtATimeLight.getOnOff() && !oneAtATimeLight.setOnOff(false)) {
@@ -359,6 +440,7 @@ void abortGame(const char *reason) {
 }
 
 bool startGame() {
+  stopStartupSequence();
   gamePhase = GamePhase::Idle;
   if (!stopOtherModes(&letsPlayLight)) return false;
   if (!turnOffAllPrimaryLights()) {
@@ -572,9 +654,12 @@ void setup() {
     Serial.printf("Manual Pairing Code: %s\r\n", Matter.getManualPairingCode().c_str());
     Serial.printf("QR Code URL: %s\r\n", Matter.getOnboardingQRCodeUrl().c_str());
   }
+
+  startStartupSequence();
 }
 
 void loop() {
+  updateStartupSequence();
   updateGame();
   updatePartyMode();
   updateFadeMode();

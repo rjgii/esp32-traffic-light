@@ -12,6 +12,10 @@ switch.
   monitor until the device is commissioned.
 - **Three dimmable lights:** Green, yellow, and red spotlights are exposed as
   independent Matter dimmable-light endpoints.
+- **Startup sequence:** Once after boot, red, yellow, and green each fade from
+  0% to 100% and back to 0% over 2 seconds. Each next light starts 1.5 seconds
+  after the previous one, overlapping the fades by 0.5 seconds. Starting a
+  game, party, or fade mode interrupts the startup sequence.
 - **One-at-a-time mode:** When enabled, turning on one primary light turns the
   other two off. If multiple are already on when this mode is enabled, green
   takes priority, followed by yellow and red.
