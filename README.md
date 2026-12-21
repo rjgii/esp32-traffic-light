@@ -12,29 +12,6 @@ switch.
   monitor until the device is commissioned.
 - **Three dimmable lights:** Green, yellow, and red spotlights are exposed as
   independent Matter dimmable-light endpoints.
-- **Startup sequence:** Once after boot, red, yellow, and green each fade from
-  0% to 100% and back to 0% over 2 seconds. Each next light starts 1.5 seconds
-  after the previous one, overlapping the fades by 0.5 seconds. Starting a
-  game, party, or fade mode interrupts the startup sequence.
-- **One-at-a-time mode:** When enabled, turning on one primary light turns the
-  other two off. If multiple are already on when this mode is enabled, green
-  takes priority, followed by yellow and red.
-- **Red-light game (`letsPlayLight`):** Starts with red for 1 second, flashes
-  yellow three times (1 second on, 0.5 seconds off), then turns green on for a
-  random 2–5 seconds. The game then runs a 30-second phase that randomly turns
-  on a primary light that is currently off. One-at-a-time mode is enabled for
-  the game and remains enabled after the game ends until separately disabled
-  or another mode turns it off.
-- **Party mode (`partyModeLight`):** Starts all three lights on, then each
-  light independently alternates on and off for random intervals of 0.5–2
-  seconds. Multiple lights can be on at once.
-- **Fade mode (`fadeModeLight`):** Fades each light from off to a random peak
-  between 0% and 100%, then back to off over an 8-second cycle. The lights
-  overlap their fades, starting the next color every 4 seconds in green →
-  yellow → red order, then repeat.
-- **Exclusive modes:** Enabling one of the game, party, or fade modes stops
-  the other two first. These modes also disable one-at-a-time mode when needed.
-
 ## Build and commission
 
 1. Open this folder in VS Code with the PlatformIO extension installed.
